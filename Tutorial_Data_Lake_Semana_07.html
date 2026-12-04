@@ -1,0 +1,63 @@
+<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Prática Semana 7</title><style>body{font:16px/1.65 Segoe UI,Arial,sans-serif;background:#faf9f7;color:#222;max-width:850px;margin:24px auto;padding:0 18px}section,header{background:white;border:1px solid #e6e1dc;border-left:4px solid #ff5116;border-radius:12px;padding:20px;margin:16px 0}pre{background:#f2f3f5;padding:15px;border-radius:8px;overflow:auto;font-size:14px}h1,h2{line-height:1.25}a{color:#a5350b}table{border-collapse:collapse;width:100%}td,th{border:1px solid #ddd;padding:7px;text-align:left}</style><header><img width="150" alt="EnsinE" src="https://ensin-e.edu.br/wp-content/uploads/2025/08/ensine-logo-2025.svg"><p>SEMANA 07 · AULAS 19 A 24</p><h1>Do dado bruto à consulta em um Data Lake</h1><p>Prof.ª Miriã Corrêa · Prática guiada de 13 minutos</p></header><section><h2>Antes de começar</h2><p>Baixe <a href="vendas.csv">vendas.csv</a> e o <a href="Laboratorio_Data_Lake_Semana_07.ipynb">notebook</a>. Abra <a href="https://colab.research.google.com/">Google Colab</a> e faça upload do notebook. Execute cada célula pelo botão ▶ à esquerda. Aguarde a conclusão antes de avançar. Selecione o CSV quando solicitado. Não é necessário configurar servidores.</p><h3>Dados originais</h3><table><tr><th>id_item</th><th>data</th><th>loja</th><th>valor_centavos</th></tr><tr><td>0001</td><td>2026-10-01</td><td>Centro</td><td>10000</td></tr><tr><td>0002</td><td>2026-10-01</td><td>Centro</td><td>20000</td></tr><tr><td>0003</td><td>2026-10-01</td><td>Norte</td><td>15000</td></tr><tr><td>0004</td><td>2026-10-01</td><td>Norte</td><td>5000</td></tr><tr><td>0002</td><td>2026-10-01</td><td>Centro</td><td>20000</td></tr><tr><td>0005</td><td>2026-11-01</td><td>Centro</td><td>1250</td></tr><tr><td>0006</td><td>2026-11-01</td><td>Norte</td><td>7500</td></tr><tr><td>0007</td><td>2026-11-01</td><td>(vazio)</td><td>3000</td></tr><tr><td>0008</td><td>2026-11-01</td><td>Centro</td><td>-100</td></tr></table><p>id_item identifica o item; data é a data da venda; loja é a unidade; valor_centavos é o valor inteiro em centavos.</p></section><section><h2>1. Preparar o ambiente e a zona Raw — 2 min</h2><p>Abra o Colab, envie o notebook em Arquivo &gt; Fazer upload de notebook. Execute esta célula. Selecione vendas.csv quando solicitado. O arquivo original é preservado byte a byte. As pastas são uma simulação local, não um serviço de nuvem distribuído.</p><pre><code>%pip -q install duckdb pyarrow
+from pathlib import Path
+import pandas as pd
+import duckdb, shutil, json
+from google.colab import files
+from IPython.display import display
+lake = Path(&#x27;data_lake_livraria&#x27;)
+# Reinicia somente a pasta criada por este exercício.
+if lake.exists():
+    shutil.rmtree(lake)
+for zona in [&#x27;raw&#x27;,&#x27;trusted&#x27;,&#x27;refined&#x27;,&#x27;governanca&#x27;,&#x27;rejeitados&#x27;]:
+    (lake/zona).mkdir(parents=True, exist_ok=True)
+upload = files.upload()
+(lake/&#x27;raw/vendas.csv&#x27;).write_bytes(upload[&#x27;vendas.csv&#x27;])
+df = pd.read_csv(lake/&#x27;raw/vendas.csv&#x27;, dtype={&#x27;id_item&#x27;:&#x27;string&#x27;})
+display(df)</code></pre><p><strong>Resultado esperado:</strong> 9 linhas; IDs como 0001 preservam os zeros iniciais.</p></section><section><h2>2. Validar e limpar — 3 min</h2><p>isna verifica ausências; sum conta ocorrências verdadeiras. duplicated marca cópias exatas posteriores à primeira. Removemos somente cópias exatas; conflitos de chave são separados integralmente. A política deste exercício exige loja preenchida, data válida, ID e valor em centavos positivo. Valores negativos podem ser legítimos em outros contextos, mas aqui não representam vendas válidas.</p><pre><code>print(&#x27;Linhas raw:&#x27;, len(df))
+print(&#x27;Nulos por coluna:&#x27;); display(df.isna().sum())
+print(&#x27;Taxa de nulos em loja (%):&#x27;, round(df.loja.isna().mean()*100, 2))
+rep = df.duplicated()
+print(&#x27;Cópias exatas excedentes:&#x27;, int(rep.sum()))
+unicos = df.loc[~rep].copy()
+unicos[&#x27;data&#x27;] = pd.to_datetime(unicos[&#x27;data&#x27;], errors=&#x27;coerce&#x27;)
+conflito = unicos.id_item.duplicated(keep=False)
+valido = (unicos.id_item.notna() &amp; unicos.loja.notna() &amp;
+          unicos.data.notna() &amp; unicos.valor_centavos.gt(0) &amp; ~conflito)
+rejeitados = unicos.loc[~valido].copy()
+rejeitados.to_csv(lake/&#x27;rejeitados/invalidos.csv&#x27;, index=False)
+df.loc[rep].to_csv(lake/&#x27;rejeitados/duplicatas.csv&#x27;, index=False)
+trusted = unicos.loc[valido].copy()
+assert len(df) == int(rep.sum()) + len(rejeitados) + len(trusted)
+print(&#x27;Válidos:&#x27;, len(trusted), &#x27;| inválidos:&#x27;, len(rejeitados))
+display(trusted)</code></pre><p><strong>Resultado esperado:</strong> 9 = 1 duplicata + 2 inválidos + 6 válidos. Nulos em loja: 1/9 = 11,11%; completude 88,89%. IDs 0007 e 0008 são inválidos.</p></section><section><h2>3. Salvar em Parquet e particionar — 3 min</h2><p>ano e mes são derivados da data da venda. A escrita com partition_cols cria diretórios no padrão chave=valor. Para comparar tamanhos de CSV e Parquet, usamos exatamente as mesmas linhas e colunas em arquivos únicos, fora da trusted. Não compare o CSV bruto com o Parquet tratado, pois os conteúdos são diferentes.</p><pre><code>trusted[&#x27;ano&#x27;] = trusted.data.dt.year
+trusted[&#x27;mes&#x27;] = trusted.data.dt.month
+trusted.to_parquet(lake/&#x27;trusted&#x27;, partition_cols=[&#x27;ano&#x27;,&#x27;mes&#x27;], index=False)
+trusted.to_csv(&#x27;comparacao.csv&#x27;, index=False)
+trusted.to_parquet(&#x27;comparacao.parquet&#x27;, index=False)
+for nome in [&#x27;comparacao.csv&#x27;,&#x27;comparacao.parquet&#x27;]:
+    print(nome, Path(nome).stat().st_size, &#x27;bytes&#x27;)
+for p in sorted((lake/&#x27;trusted&#x27;).rglob(&#x27;*.parquet&#x27;)):
+    print(p)</code></pre><p><strong>Resultado esperado:</strong> Duas partições: ano=2026/mes=10 e ano=2026/mes=11. Com poucos dados, Parquet pode ser maior; não há tamanho fixo esperado.</p></section><section><h2>4. Consultar os arquivos com SQL — 3 min</h2><p>DuckDB lê os arquivos Parquet diretamente. O asterisco no caminho seleciona os arquivos; hive_partitioning recupera ano e mês dos diretórios. WHERE restringe outubro; GROUP BY reúne vendas de cada loja; SUM soma os centavos. Dividir por 100 converte centavos em reais. ORDER BY organiza a saída. O filtro pode permitir poda de partições; não estamos medindo bytes físicos.</p><pre><code>sql = &quot;&quot;&quot;
+SELECT loja, SUM(valor_centavos) / 100.0 AS receita
+FROM read_parquet(&#x27;data_lake_livraria/trusted/**/*.parquet&#x27;, hive_partitioning=true)
+WHERE ano = 2026 AND mes = 10
+GROUP BY loja
+ORDER BY loja
+&quot;&quot;&quot;
+resultado = duckdb.sql(sql).df()
+display(resultado)
+assert resultado.loja.tolist() == [&#x27;Centro&#x27;,&#x27;Norte&#x27;]
+assert resultado.receita.tolist() == [300.0,200.0]
+resultado.to_parquet(lake/&#x27;refined/receita_outubro.parquet&#x27;, index=False)
+resultado.to_csv(lake/&#x27;refined/receita_outubro.csv&#x27;, index=False)</code></pre><p><strong>Resultado esperado:</strong> Centro R$ 300; Norte R$ 200. Total R$ 500. Novembro não entra no cálculo.</p></section><section><h2>5. Catálogo, linhagem e encerramento — 2 min</h2><p>O catálogo informa o significado e a granularidade do resultado. A linhagem registra os caminhos entre arquivos e transformações. Neste exercício são registros manuais, não uma ferramenta de captura automática. Se a unidade de valor mudar, investigue a transformação e o indicador a jusante. Baixe o ZIP antes de encerrar a sessão do Colab.</p><pre><code>catalogo = pd.DataFrame([{
+ &#x27;conjunto&#x27;:&#x27;receita_outubro&#x27;, &#x27;granularidade&#x27;:&#x27;uma linha por loja em outubro de 2026&#x27;,
+ &#x27;regra&#x27;:&#x27;soma dos centavos de vendas válidas / 100&#x27;, &#x27;responsavel&#x27;:&#x27;equipe de dados (simulada)&#x27;,
+ &#x27;atualizacao&#x27;:&#x27;execução manual&#x27;, &#x27;acesso&#x27;:&#x27;dados didáticos fictícios&#x27;}])
+catalogo.to_csv(lake/&#x27;governanca/catalogo.csv&#x27;, index=False)
+linhagem = {&#x27;arestas&#x27;: [[&#x27;raw/vendas.csv&#x27;,&#x27;trusted&#x27;],
+                        [&#x27;trusted&#x27;,&#x27;refined/receita_outubro.parquet&#x27;]]}
+(lake/&#x27;governanca/linhagem.json&#x27;).write_text(json.dumps(linhagem, indent=2), encoding=&#x27;utf-8&#x27;)
+display(catalogo)
+print(&#x27;raw/vendas.csv → trusted → refined/receita_outubro.parquet&#x27;)
+shutil.make_archive(&#x27;data_lake_livraria&#x27;, &#x27;zip&#x27;, root_dir=lake.parent, base_dir=lake.name)
+files.download(&#x27;data_lake_livraria.zip&#x27;)</code></pre><p><strong>Resultado esperado:</strong> Catálogo, linhagem, rejeições e indicadores disponíveis no ZIP final.</p></section><section><h2>Se algo não funcionar</h2><p>Arquivo não encontrado: execute novamente desde a primeira célula e selecione vendas.csv sem renomear. Erro de instalação: confirme a conexão e execute a primeira célula novamente. Sessão desconectada: reexecute todas as células; a pasta de trabalho é temporária. Se o resultado divergir, confira se usou o CSV original. Não há entrega adicional obrigatória.</p></section></html>
